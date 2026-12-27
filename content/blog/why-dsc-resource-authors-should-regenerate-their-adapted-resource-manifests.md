@@ -18,6 +18,8 @@ thing you need to know from this one is: **do it again**.
 The old manifests reference a schema that DSC no longer uses.
 If your resource contains a `WhatIf()` method for any of its classes,
 DSC versions 3.3 and above won't even load your manifest.
+Do you still support DSC 3.2? Then read [step 5][05] before you release, because
+those classes need one extra change.
 
 This post goes through what changed, why it changed, and what you need to do as
 a resource author.
@@ -79,8 +81,8 @@ expected one of `get`, `set`, `setHandlesExist`, `setWhatIf`, `test`, `delete`,
 ```
 
 This warning comes from 3.4.0-preview.5. In DSC 3.3.0, that message just appears
-at the `info` level. So you just don't see your resource in the list and you have
-no idea why.
+at the `info` level. So you just don't see your resource in the list and you
+have no idea why.
 
 When you put all your resources in a single `*.dsc.manifests.json` file, a
 single error like this will kill all the other resources in the file.
@@ -95,8 +97,8 @@ you'd get a big PowerShell exception back instead of a useful error message.
 ### The schema didn't match the class
 
 Stuff like fully qualified types (like `[System.Int32]`) and credentials got
-converted to `string`. Properties with `[ValidateRange()]` and `[ValidateLength()]`
-were never serialized into the schema.
+converted to `string`. Properties with `[ValidateRange()]` and
+`[ValidateLength()]` were never serialized into the schema.
 Fortunately, nobody cared, since nothing was being validated against the schema.
 
 ## What 0.3.0 produces
@@ -153,9 +155,9 @@ properties that DSC needs for a `get`, which are your keys.
 
 Why are we talking about all this now? Because DSC is changing. In the versions
 of DSC available for download today, the PowerShell adapter accepts any input.
-[Pull request 1775][01] in the DSC repo changes that. Going forward, DSC will
-check your manifest schema when your class is run
-(and also before, if it ever gets around to figuring out how to do that):
+[Pull request 1775][01] in the DSC repo changes that. Going forward, DSC checks
+the input against your manifest schema before your class runs, and the state
+your class returns after that:
 
 ![DSC validates the input and the returned state][img-validation-flow]
 
@@ -210,13 +212,20 @@ First, check if you have manifests from an earlier version. Run this in the
 folder of your built module:
 
 ```powershell
-Get-ChildItem -Recurse -Include '*.dsc.adaptedResource.json', '*.dsc.manifests.json' |
-    Select-String -Pattern '"embedded"', '"whatIf"', '"delete"'
+$outdated = Get-ChildItem -Recurse -Include '*.dsc.adaptedResource.json', '*.dsc.manifests.json' |
+    Where-Object {
+        $json = Get-Content -Path $_.FullName -Raw | ConvertFrom-Json
+
+        # A list file keeps its manifests under adaptedResources
+        @($json) + @($json.adaptedResources) | Where-Object { $_.schema.embedded }
+    }
+
+$outdated.FullName
 ```
 
-Any result means the file is outdated. If your module uses the build tasks,
-a new build is all you need, as long as `RequiredModules.psd1` resolves to
-0.3.0 or later:
+Every file in the result is outdated, because the versions before 0.3.0 always
+wrote the schema under `schema.embedded`. If your module uses the build tasks,
+make sure `RequiredModules.psd1` resolves to 0.3.0 or later:
 
 ```powershell
 @{
@@ -224,11 +233,33 @@ a new build is all you need, as long as `RequiredModules.psd1` resolves to
 }
 ```
 
-> [!NOTE]
-> With `latest` as the version, your next build already uses 0.3.0. Check the
-> generated files before you release.
+Then resolve the dependencies and build:
 
-Do you call the command yourself? Then run it again and overwrite the files:
+```powershell
+./build.ps1 -ResolveDependency -Tasks build
+```
+
+> [!NOTE]
+> Don't skip `-ResolveDependency`, even with `latest` as the version. A normal
+> build uses the copy that is already in `output/RequiredModules`, which can
+> still be a preview.
+
+Do you call the command yourself? Then remove the outdated files first:
+
+```powershell
+$outdated | Remove-Item
+```
+
+The example in my first post created `WebEndpoint.dsc.adaptedResource.json`. The
+one below adds the module name to the file name, so it doesn't overwrite the old
+file. With both files in your module, DSC finds two manifests for the same
+resource and can pick the old one.
+
+> [!IMPORTANT]
+> If you added your own resources to a `*.dsc.manifests.json` file, keep a copy
+> of those entries before you remove it.
+
+Now generate the new files:
 
 ```powershell
 New-DscAdaptedResourceManifest -Path ./output/MyModule/MyModule.psd1 |
@@ -238,7 +269,8 @@ New-DscAdaptedResourceManifest -Path ./output/MyModule/MyModule.psd1 |
     }
 ```
 
-Don't fix the old files by hand. The next build overwrites them anyway.
+Don't fix the old files by hand. You generate them again with the next release
+anyway.
 
 ### 2. Let the class describe the rules
 
@@ -318,10 +350,10 @@ If you're not sure about a name, ask DSC:
 dsc resource schema -r ServerDemo/WebEndpoint
 ```
 
-### 5. Test with the DSC versions you support
+### 5. Test with supported versions of DSC
 
-Loading the manifest is the first check. Use the `info` trace level, because DSC
-3.3.0 doesn't show a refused manifest otherwise:
+First you want to verify the manifest can be loaded. Set the `info` trace level;
+otherwise DSC 3.3.0 won't display a manifest load failure:
 
 ```powershell
 dsc --trace-level info resource list 'ServerDemo/*'
@@ -330,15 +362,39 @@ dsc --trace-level info resource list 'ServerDemo/*'
 If your resource isn't in the list, look for `Failed to load manifest` in the
 output.
 
-After that, run a `get` and a `test` with real input, and one with a value that
-should be rejected. If you still support DSC 3.2 and your class has a `WhatIf()`
-method, test that version separately. It only knows the old capability name.
+Next, test your resource with a `get` and `test` using valid input, and also some
+invalid input.
+
+Are you still supporting DSC 3.2? If so, does your resource implement a `WhatIf()`
+class? If you're using the newer capability name, DSC 3.2 won't load the manifest.
+That means your resource will still be called, because DSC 3.2 will attempt to
+find your resource by iterating over all the adapters.
+
+No capability name works in both versions, so remove it from the generated
+files:
+
+```powershell
+$files = Get-ChildItem -Path ./output/MyModule -Recurse -Include '*.dsc.adaptedResource.json', '*.dsc.manifests.json'
+
+foreach ($file in $files) {
+    $json = Get-Content -Path $file.FullName -Raw | ConvertFrom-Json
+
+    @($json) + @($json.adaptedResources) |
+        Where-Object { $_.capabilities } |
+        ForEach-Object { $_.capabilities = @($_.capabilities -ne 'setWhatIf') }
+
+    $json | ConvertTo-Json -Depth 20 | Set-Content -Path $file.FullName
+}
+```
+
+There's no way to control this from the build tasks, so do this after every build
+until you no longer support DSC 3.2.
 
 ## Wrap-up
 
-Version 0.3.0 of `DscResource.Authoring` let DSC discover your resources.
-Now the manifest tells DSC what you accept and return in a resource.
-DSC will be checking you.
+The first manifests from `DscResource.Authoring` let DSC discover your
+resources. With version 0.3.0, the manifest also tells DSC what your resource
+accepts and returns. DSC will be checking you.
 
 As a resource author, there's not much work for you to do. Just regenerate your
 manifests, annotate your class with rules and write your examples in camelCase.
@@ -354,6 +410,7 @@ definition and we'll take a look.
 [02]: https://github.com/dsccommunity/DscResource.Authoring/wiki
 [03]: https://github.com/dsccommunity/DscResource.Authoring/blob/main/CHANGELOG.md
 [04]: https://github.com/dsccommunity/DscResource.Authoring/issues
+[05]: #5-test-with-the-dsc-versions-you-support
 
 <!-- Images reference definitions -->
 [img-before-after]: /images/dsc-authoring-manifest-before-after.png
