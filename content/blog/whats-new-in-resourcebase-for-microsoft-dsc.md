@@ -435,8 +435,12 @@ resource:
   items must match.
 - You should document any properties that support `_purge` in your resource.
   DSC asks all resources with the property to do this.
-- The name `_purge` is a Microsoft DSC thing, but the logic that makes it work
-  is implemented in the class. So a PSDSC configuration can set `_purge` too.
+- `_purge` is for Microsoft DSC only. The logic that makes it work is
+  implemented in the class, but the Windows LCM refuses a class that declares
+  a property with a leading underscore. More about that
+  [at the end of this post](#_exist-_purge-and-the-windows-lcm). If your
+  resource also has to work with PSDSC, keep `Members`, `MembersToInclude`
+  and `MembersToExclude`.
 
 > [!NOTE]
 > You might see `members` and `_purge` in `dsc config test`'s
@@ -699,7 +703,7 @@ and the method:
 [ExampleService][Get] DEBUG: Getting the current state for resource 'ExampleService' using the key property '{"Name":"Spooler"}'. (RB0001)
 ```
 
-### `_exist` and the Windows LCM
+### `_exist`, `_purge` and the Windows LCM
 
 This one is a warning rather than a feature. In tests on Windows Server 2022,
 the Windows Local Configuration Manager refused every class that declares
@@ -707,10 +711,14 @@ the Windows Local Configuration Manager refused every class that declares
 `Test()`, even if your configuration leaves the property out. Calling the
 methods yourself or running `dsc config set` doesn't show it.
 
+The cause is the leading underscore in the name, so the same goes for
+`_purge`. The [getting started guide][04] now says so for both properties.
+
 If the same class has to work with the LCM and with Microsoft DSC, stay with
-`Ensure` for now. `DeleteInstance()` handles `Ensure` too, so you don't lose
-the delete operation. [Issue 80][12] has the test results and a possible way
-around it.
+`Ensure` for now, and with `Members`, `MembersToInclude` and
+`MembersToExclude` instead of `_purge`. `DeleteInstance()` handles `Ensure`
+too, so you don't lose the delete operation. [Issue 80][12] has the test
+results and a possible way around it.
 
 ## Wrap-up
 
@@ -729,7 +737,7 @@ Here's the order I'd follow when writing your own resource:
    `SetHandlesExist()`. If you're writing a resource that will be invoked by
    the Windows LCM, stick with `Ensure`.
 1. Determine if an instance of your resource owns a list that others can add
-   to. If so, add `_purge`.
+   to. If so, add `_purge`, unless the Windows LCM has to run the resource.
 
 Everything in this post is explained in the [getting started guide][04]. And
 if you encounter a list the base class compares incorrectly, please
